@@ -1,0 +1,38 @@
+name: Unsigned iOS IPA
+on:
+  push:
+    paths:
+      - App/**
+      - AppPrivacy.xcodeproj/**
+      - .github/workflows/unsigned-ipa.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile for iPhone
+        run: |
+          xcodebuild -project AppPrivacy.xcodeproj -scheme AppPrivacy -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package and verify unsigned IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          ditto "$RUNNER_TEMP/derived/Build/Products/Release-iphoneos/AppPrivacy.app" "$RUNNER_TEMP/ipa/Payload/AppPrivacy.app"
+          cd "$RUNNER_TEMP/ipa"
+          test "$(lipo -archs Payload/AppPrivacy.app/AppPrivacy)" = arm64
+          if codesign --display Payload/AppPrivacy.app 2>/dev/null; then
+            echo 'Unexpected signature' >&2
+            exit 1
+          fi
+          zip -qry AppPrivacy-unsigned.ipa Payload
+          unzip -tq AppPrivacy-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AppPrivacy-unsigned
+          path: ${{ runner.temp }}/ipa/AppPrivacy-unsigned.ipa
+          if-no-files-found: error
