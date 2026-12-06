@@ -37,6 +37,8 @@ private enum PIN {
 private struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var unlocked = false
+    @State private var showingPIN = false
+    @State private var calculator = Calculator()
     @State private var digits = ""
     @State private var pendingPIN: String?
     @State private var hasPIN = PIN.read().0 != errSecItemNotFound
@@ -46,13 +48,17 @@ private struct RootView: View {
         Group {
             if unlocked {
                 ManagementView { unlocked = false }
-            } else {
+            } else if showingPIN {
                 keypad.preferredColorScheme(.dark)
+            } else {
+                CalculatorView(calculator: $calculator) { showingPIN = true }
+                    .preferredColorScheme(.dark)
             }
         }
         .onChange(of: scenePhase) { phase in
             if phase == .background {
                 unlocked = false
+                showingPIN = false
                 digits = ""
                 pendingPIN = nil
                 message = ""
@@ -64,6 +70,16 @@ private struct RootView: View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(spacing: 20) {
+                    Button {
+                        showingPIN = false
+                        digits = ""
+                        pendingPIN = nil
+                        message = ""
+                    } label: {
+                        Label("返回计算机", systemImage: "chevron.left")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .tint(.orange)
                     VStack(alignment: .leading, spacing: 12) {
                         Text("应用管理")
                             .font(.system(.largeTitle, design: .rounded, weight: .bold))
@@ -123,6 +139,7 @@ private struct RootView: View {
         let (status, saved) = PIN.read()
         if status == errSecSuccess {
             if saved == entered {
+                showingPIN = false
                 unlocked = true
             } else {
                 message = "密码错误"
@@ -142,6 +159,7 @@ private struct RootView: View {
                 return
             }
             hasPIN = true
+            showingPIN = false
             unlocked = true
         } else {
             message = "暂时无法读取密码，请重试"
@@ -497,5 +515,188 @@ private struct GroupEditor: View {
                 self.error = "无法获得屏幕使用时间授权：\(error.localizedDescription)"
             }
         }
+    }
+}
+
+private struct Calculator {
+    enum Operation: String {
+        case add = "+", subtract = "−", multiply = "×", divide = "÷"
+
+        func apply(_ lhs: Decimal, _ rhs: Decimal) -> Decimal {
+            switch self {
+            case .add: return lhs + rhs
+            case .subtract: return lhs - rhs
+            case .multiply: return lhs * rhs
+            case .divide: return rhs == 0 ? .nan : lhs / rhs
+            }
+        }
+    }
+
+    private(set) var display = "0"
+    private(set) var pending: Operation?
+    private var accumulator: Decimal = 0
+    private var startsNewEntry = false
+    private var lastCalculation: (operation: Operation, operand: Decimal)?
+    private static let locale = Locale(identifier: "en_US_POSIX")
+
+    private var current: Decimal {
+        Decimal(string: display, locale: Self.locale) ?? .nan
+    }
+
+    mutating func press(_ key: String) {
+        if key == "AC" {
+            self = Calculator()
+        } else if let operation = Operation(rawValue: key) {
+            select(operation)
+        } else if key == "=" {
+            equals()
+        } else if ["±", "%", "⌫"].contains(key) {
+            edit(key)
+        } else {
+            enter(key)
+        }
+    }
+
+    private mutating func enter(_ key: String) {
+        if display == "错误" { self = Calculator() }
+        if startsNewEntry {
+            display = "0"
+            startsNewEntry = false
+        }
+        lastCalculation = nil
+        if key == "." {
+            if !display.contains(".") { display += "." }
+        } else if display == "0" || display == "-0" {
+            display = display.hasPrefix("-") ? "-" + key : key
+        } else if display.filter(\.isNumber).count < 14 {
+            display += key
+        }
+    }
+
+    private mutating func edit(_ key: String) {
+        guard display != "错误" else { return }
+        switch key {
+        case "±":
+            if startsNewEntry && pending != nil {
+                display = "-0"
+            } else if display.hasPrefix("-") {
+                display.removeFirst()
+            } else {
+                display = "-" + display
+            }
+        case "%":
+            var value = current / 100
+            if let pending, !startsNewEntry, pending == .add || pending == .subtract {
+                value *= accumulator
+            }
+            show(value)
+        case "⌫":
+            guard !startsNewEntry else { return }
+            display.removeLast()
+            if display.isEmpty || display == "-" { display = "0" }
+        default:
+            return
+        }
+        startsNewEntry = false
+        lastCalculation = nil
+    }
+
+    private mutating func select(_ operation: Operation) {
+        guard display != "错误" else { return }
+        if let pending, !startsNewEntry {
+            show(pending.apply(accumulator, current))
+        }
+        guard display != "错误" else { return }
+        accumulator = current
+        pending = operation
+        startsNewEntry = true
+        lastCalculation = nil
+    }
+
+    private mutating func equals() {
+        guard display != "错误" else { return }
+        if let pending {
+            let operand = startsNewEntry ? accumulator : current
+            show(pending.apply(accumulator, operand))
+            lastCalculation = (pending, operand)
+            self.pending = nil
+        } else if let lastCalculation {
+            show(lastCalculation.operation.apply(current, lastCalculation.operand))
+        }
+        startsNewEntry = true
+    }
+
+    private mutating func show(_ value: Decimal) {
+        if value.isNaN {
+            self = Calculator()
+            display = "错误"
+        } else {
+            display = NSDecimalNumber(decimal: value).stringValue
+        }
+    }
+}
+
+private struct CalculatorView: View {
+    @Binding var calculator: Calculator
+    let openManagement: () -> Void
+
+    private let keys = [
+        "AC", "⌫", "%", "÷",
+        "7", "8", "9", "×",
+        "4", "5", "6", "−",
+        "1", "2", "3", "+",
+        "±", "0", ".", "="
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .trailing, spacing: 18) {
+                HStack {
+                    Text("计算机").font(.title2.weight(.semibold))
+                    Spacer()
+                    Button(action: openManagement) {
+                        Label("应用管理", systemImage: "lock")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .background(.white.opacity(0.08), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text(calculator.display)
+                    .font(.system(size: 52, weight: .light, design: .monospaced))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.35)
+                    .frame(maxWidth: .infinity, minHeight: 108, alignment: .bottomTrailing)
+                    .padding(20)
+                    .background(Color(red: 0.12, green: 0.15, blue: 0.19), in: RoundedRectangle(cornerRadius: 22))
+                    .accessibilityLabel("结果")
+                    .accessibilityValue(calculator.display)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+                    ForEach(keys, id: \.self) { key in
+                        let action = Calculator.Operation(rawValue: key) != nil || key == "="
+                        let selected = calculator.pending?.rawValue == key
+                        Button {
+                            calculator.press(key)
+                        } label: {
+                            Text(key)
+                                .font(.system(.title2, design: .rounded, weight: .medium))
+                                .frame(maxWidth: .infinity, minHeight: 55)
+                                .foregroundStyle(action ? Color.black : .white)
+                                .background(
+                                    action ? (selected ? Color.yellow : .orange) : .white.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 16)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(key == "⌫" ? "退格" : key == "AC" ? "清空" : key)
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 500)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(red: 0.07, green: 0.08, blue: 0.10).ignoresSafeArea())
     }
 }
