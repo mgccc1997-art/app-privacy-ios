@@ -26,6 +26,11 @@ private enum PIN {
         return (status, (item as? Data).flatMap { String(data: $0, encoding: .utf8) })
     }
 
+    static func remove() -> Bool {
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
     static func create(_ value: String) -> Bool {
         var request = query
         request[kSecValueData as String] = Data(value.utf8)
@@ -43,13 +48,15 @@ private struct RootView: View {
     @State private var pendingPIN: String?
     @State private var hasPIN = PIN.read().0 != errSecItemNotFound
     @State private var message = ""
+    @State private var settingsError: String?
+    @State private var selectedTab = 0
 
     var body: some View {
         Group {
-            if unlocked {
-                ManagementView { unlocked = false }
-            } else if showingPIN {
+            if showingPIN {
                 keypad.preferredColorScheme(.dark)
+            } else if unlocked || !hasPIN {
+                managementTabs.preferredColorScheme(.light)
             } else {
                 CalculatorView(calculator: $calculator) { showingPIN = true }
                     .preferredColorScheme(.dark)
@@ -58,12 +65,61 @@ private struct RootView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .background {
                 unlocked = false
-                showingPIN = false
-                digits = ""
-                pendingPIN = nil
-                message = ""
+                resetPINEntry()
+                if hasPIN { selectedTab = 0 }
             }
         }
+    }
+
+    private var managementTabs: some View {
+        TabView(selection: $selectedTab) {
+            ManagementView(canLock: hasPIN) {
+                unlocked = false
+                selectedTab = 0
+            }
+            .tabItem { Label("应用管理", systemImage: "square.stack.3d.up") }
+            .tag(0)
+
+            NavigationStack {
+                Form {
+                    Section {
+                        Toggle(isOn: Binding(get: { hasPIN }, set: setProtection)) {
+                            Label("使用六位数字密码保护", systemImage: "lock")
+                        }
+                    } footer: {
+                        Text("开启后，启动时显示计算机。进入应用管理需要输入密码。")
+                    }
+                    if let settingsError {
+                        Text(settingsError).foregroundStyle(.red)
+                    }
+                }
+                .navigationTitle("个人中心")
+            }
+            .tabItem { Label("个人中心", systemImage: "person.crop.circle") }
+            .tag(1)
+        }
+        .tint(.blue)
+    }
+
+    private func setProtection(_ enabled: Bool) {
+        settingsError = nil
+        if enabled {
+            resetPINEntry()
+            showingPIN = true
+        } else if PIN.remove() {
+            resetPINEntry()
+            hasPIN = false
+            unlocked = false
+        } else {
+            settingsError = "暂时无法关闭密码保护，请重试。"
+        }
+    }
+
+    private func resetPINEntry() {
+        showingPIN = false
+        digits = ""
+        pendingPIN = nil
+        message = ""
     }
 
     private var keypad: some View {
@@ -71,12 +127,9 @@ private struct RootView: View {
             ScrollView {
                 VStack(spacing: 20) {
                     Button {
-                        showingPIN = false
-                        digits = ""
-                        pendingPIN = nil
-                        message = ""
+                        resetPINEntry()
                     } label: {
-                        Label("返回计算机", systemImage: "chevron.left")
+                        Label(hasPIN ? "返回计算机" : "返回个人中心", systemImage: "chevron.left")
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .tint(.orange)
@@ -142,7 +195,7 @@ private struct RootView: View {
                 showingPIN = false
                 unlocked = true
             } else {
-                message = "密码错误"
+                resetPINEntry()
             }
         } else if status == errSecItemNotFound {
             guard let pendingPIN else {
@@ -159,8 +212,9 @@ private struct RootView: View {
                 return
             }
             hasPIN = true
-            showingPIN = false
-            unlocked = true
+            unlocked = false
+            selectedTab = 0
+            resetPINEntry()
         } else {
             message = "暂时无法读取密码，请重试"
         }
@@ -193,6 +247,7 @@ private struct ManagementView: View {
     @State private var error: String?
     @ObservedObject private var authorization = AuthorizationCenter.shared
 
+    let canLock: Bool
     let lock: () -> Void
 
     var body: some View {
@@ -243,9 +298,11 @@ private struct ManagementView: View {
             }
             .navigationTitle("应用隐藏")
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button(action: lock) {
-                        Label("锁定", systemImage: "lock")
+                if canLock {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button(action: lock) {
+                            Label("锁定", systemImage: "lock")
+                        }
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -270,7 +327,6 @@ private struct ManagementView: View {
                 }
             }
         }
-        .preferredColorScheme(.light)
     }
 
     private func groupCard(_ group: AppGroup) -> some View {
