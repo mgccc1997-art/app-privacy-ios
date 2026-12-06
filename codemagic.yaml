@@ -1,0 +1,20 @@
+workflows:
+  ios-ad-hoc:
+    name: AppPrivacy Ad Hoc IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: ad_hoc
+        bundle_identifier: net.appprivacy.calculatorvault
+    scripts:
+      - name: Apply Ad Hoc signing profile
+        script: xcode-project use-profiles
+      - name: Build signed IPA
+        script: |
+          xcode-project build-ipa \
+            --project AppPrivacy.xcodeproj \
+            --scheme AppPrivacy
+    artifacts:
+      - build/ios/ipa/*.ipa
